@@ -1,0 +1,337 @@
+{
+    "definition": {
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "triggers": {
+            "Manual_trigger": {
+                "type": "Request",
+                "kind": "Http"
+            }
+        },
+        "actions": {
+            "List_Mailbox_Audit_JSON_Files": {
+                "runAfter": {},
+                "metadata": {
+                    "JTJmPEZJTEUtU0hBUkU+JTJmPHBhdGg+JTJmQXVkaXQtTWFpbGJveC1SZXBvcnRz": "/<FILE-SHARE>/<path>/Audit-Mailbox-Reports"
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['azurefile']['connectionId']"
+                        }
+                    },
+                    "method": "get",
+                    "path": "/datasets/default/foldersV2/@{encodeURIComponent(encodeURIComponent('JTJmPEZJTEUtU0hBUkU+JTJmPHBhdGg+JTJmQXVkaXQtTWFpbGJveC1SZXBvcnRz'))}",
+                    "queries": {
+                        "nextPageMarker": "",
+                        "useFlatListing": false
+                    }
+                }
+            },
+            "Initialize_variables": {
+                "runAfter": {
+                    "List_Mailbox_Audit_JSON_Files": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "Usernames",
+                            "type": "array"
+                        }
+                    ]
+                }
+            },
+            "For_each_file": {
+                "foreach": "@body('List_Mailbox_Audit_JSON_Files')?['value']",
+                "actions": {
+                    "Reset_Usernames": {
+                        "type": "SetVariable",
+                        "inputs": {
+                            "name": "Usernames",
+                            "value": []
+                        }
+                    },
+                    "Get_file_content": {
+                        "runAfter": {
+                            "Reset_Usernames": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "ApiConnection",
+                        "inputs": {
+                            "host": {
+                                "connection": {
+                                    "name": "@parameters('$connections')['azurefile']['connectionId']"
+                                }
+                            },
+                            "method": "get",
+                            "path": "/datasets/default/files/@{encodeURIComponent(encodeURIComponent(item()?['Id']))}/content",
+                            "queries": {
+                                "inferContentType": true
+                            }
+                        }
+                    },
+                    "Remove_Prefix": {
+                        "runAfter": {
+                            "Get_file_content": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@replace(item()?['Name'],'Audit-Mailbox-','')"
+                    },
+                    "Extract_Email_Address": {
+                        "runAfter": {
+                            "Remove_Prefix": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@split(outputs('Remove_Prefix'),'-Log')[0]"
+                    },
+                    "FileText": {
+                        "runAfter": {
+                            "Extract_Email_Address": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@base64ToString(body('Get_file_content')?['$content'])"
+                    },
+                    "CleanText": {
+                        "runAfter": {
+                            "FileText": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@replace(outputs('FileText'), decodeUriComponent('%EF%BB%BF'), '')"
+                    },
+                    "JSONRows": {
+                        "runAfter": {
+                            "CleanText": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@json(outputs('CleanText'))"
+                    },
+                    "Select_DisplayNames": {
+                        "runAfter": {
+                            "JSONRows": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Select",
+                        "inputs": {
+                            "from": "@outputs('JSONRows')",
+                            "select": "@trim(string(coalesce(item()?['User']?['DisplayName'], '')))"
+                        }
+                    },
+                    "Filter_Real_Names": {
+                        "runAfter": {
+                            "Select_DisplayNames": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Query",
+                        "inputs": {
+                            "from": "@body('Select_DisplayNames')",
+                            "where": "@and(not(empty(item())), not(equals(toLower(item()), 'default')), not(equals(toLower(item()), 'anonymous')))"
+                        }
+                    },
+                    "Set_Variable_Usernames": {
+                        "runAfter": {
+                            "Filter_Real_Names": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "SetVariable",
+                        "inputs": {
+                            "name": "Usernames",
+                            "value": "@union(body('Filter_Real_Names'), body('Filter_Real_Names'))"
+                        }
+                    },
+                    "Get_user": {
+                        "runAfter": {
+                            "Set_Variable_Usernames": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "ApiConnection",
+                        "inputs": {
+                            "host": {
+                                "connection": {
+                                    "name": "@parameters('$connections')['azuread']['connectionId']"
+                                }
+                            },
+                            "method": "get",
+                            "path": "/v1.0/users/@{encodeURIComponent(outputs('Extract_Email_Address'))}"
+                        }
+                    },
+                    "FormatUsernames": {
+                        "runAfter": {
+                            "Get_user": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@if(equals(length(variables('Usernames')), 0), '<ul></ul>', concat('<ul><li>', join(variables('Usernames'), '</li><li>'), '</li></ul>'))"
+                    },
+                    "Create_Draft_Message": {
+                        "runAfter": {
+                            "FormatUsernames": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Http",
+                        "inputs": {
+                            "uri": "https://graph.microsoft.com/v1.0/users/<SENDER-MAILBOX>@contoso.com/messages",
+                            "method": "POST",
+                            "headers": {
+                                "Content-Type": "application/json"
+                            },
+                            "body": {
+                                "subject": "Request to review your mailbox permissions",
+                                "importance": "Low",
+                                "body": {
+                                    "contentType": "HTML",
+                                    "content": "@{concat('Hi ', coalesce(outputs('Get_user')?['body/givenName'], outputs('Get_user')?['body/displayName'], 'there'), ',<br><br>We are in the process of cleaning up mailbox access permissions.<br><br>', 'For your mailbox, the following names have some access. For a more detailed overview of the specific access, please see the attached spreadsheet.<br><br>', outputs('FormatUsernames'), '<br><br>If any of these people need to be removed, please let me know.<br><br>Thank you.')}"
+                                },
+                                "toRecipients": [
+                                    {
+                                        "emailAddress": {
+                                            "address": "@{outputs('Extract_Email_Address')}"
+                                        }
+                                    }
+                                ]
+                            },
+                            "authentication": {
+                                "type": "ManagedServiceIdentity",
+                                "identity": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<MANAGED-IDENTITY-NAME>",
+                                "audience": "https://graph.microsoft.com"
+                            }
+                        }
+                    },
+                    "Parse_JSON_for_Email_ID": {
+                        "runAfter": {
+                            "Create_Draft_Message": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "ParseJson",
+                        "inputs": {
+                            "content": "@body('Create_Draft_Message')",
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "id": {
+                                        "type": "string"
+                                    },
+                                    "subject": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "FlattenForCSV": {
+                        "runAfter": {
+                            "Parse_JSON_for_Email_ID": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Select",
+                        "inputs": {
+                            "from": "@outputs('JSONRows')",
+                            "select": {
+                                "Mailbox": "@item()?['Mailbox']",
+                                "FolderPath": "@item()?['FolderPath']",
+                                "User": "@item()?['User']?['DisplayName']",
+                                "AccessRights": "@join(item()?['AccessRights'], '; ')"
+                            }
+                        }
+                    },
+                    "Create_CSV_table": {
+                        "runAfter": {
+                            "FlattenForCSV": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Table",
+                        "inputs": {
+                            "from": "@body('FlattenForCSV')",
+                            "format": "CSV"
+                        }
+                    },
+                    "Add_Attachment_to_Draft_Email": {
+                        "runAfter": {
+                            "Create_CSV_table": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "Http",
+                        "inputs": {
+                            "uri": "https://graph.microsoft.com/v1.0/users/<SENDER-MAILBOX>@contoso.com/messages/@{body('Parse_JSON_for_Email_ID')?['id']}/attachments",
+                            "method": "POST",
+                            "headers": {
+                                "Content-Type": "application/json"
+                            },
+                            "body": {
+                                "@@odata.type": "#microsoft.graph.fileAttachment",
+                                "name": "@{replace(items('For_each_file')?['Name'], '.json', '.csv')}",
+                                "contentBytes": "@{base64(body('Create_CSV_table'))}"
+                            },
+                            "authentication": {
+                                "type": "ManagedServiceIdentity",
+                                "identity": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<MANAGED-IDENTITY-NAME>",
+                                "audience": "https://graph.microsoft.com"
+                            }
+                        }
+                    }
+                },
+                "runAfter": {
+                    "Initialize_variables": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Foreach",
+                "runtimeConfiguration": {
+                    "concurrency": {
+                        "repetitions": 1
+                    }
+                }
+            }
+        },
+        "outputs": {},
+        "parameters": {
+            "$connections": {
+                "type": "Object",
+                "defaultValue": {}
+            }
+        }
+    },
+    "parameters": {
+        "$connections": {
+            "type": "Object",
+            "value": {
+                "azurefile": {
+                    "id": "/subscriptions/<SUBSCRIPTION-ID>/providers/Microsoft.Web/locations/<REGION>/managedApis/azurefile",
+                    "connectionId": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.Web/connections/azurefile",
+                    "connectionName": "azurefile",
+                    "connectionProperties": {}
+                },
+                "azuread": {
+                    "id": "/subscriptions/<SUBSCRIPTION-ID>/providers/Microsoft.Web/locations/<REGION>/managedApis/azuread",
+                    "connectionId": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.Web/connections/azuread",
+                    "connectionName": "azuread",
+                    "connectionProperties": {}
+                }
+            }
+        }
+    }
+}
