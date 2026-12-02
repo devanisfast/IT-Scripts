@@ -1,0 +1,611 @@
+{
+    "definition": {
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "triggers": {
+            "Recurrence": {
+                "recurrence": {
+                    "interval": 1,
+                    "frequency": "Week",
+                    "timeZone": "Pacific Standard Time",
+                    "schedule": {
+                        "hours": [
+                            6
+                        ],
+                        "weekDays": [
+                            "Monday",
+                            "Wednesday"
+                        ]
+                    }
+                },
+                "type": "Recurrence"
+            }
+        },
+        "actions": {
+            "FinalTicketReport": {
+                "runAfter": {},
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "FinalTicketReport",
+                            "type": "array"
+                        }
+                    ]
+                }
+            },
+            "PageNumber": {
+                "runAfter": {
+                    "FinalTicketReport": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "PageNumber",
+                            "type": "integer",
+                            "value": 1
+                        }
+                    ]
+                }
+            },
+            "HasMorePages": {
+                "runAfter": {
+                    "PageNumber": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "HasMorePages",
+                            "type": "boolean",
+                            "value": true
+                        }
+                    ]
+                }
+            },
+            "AgentList": {
+                "runAfter": {
+                    "HasMorePages": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "AgentList",
+                            "type": "array"
+                        }
+                    ]
+                }
+            },
+            "GET_Agents": {
+                "runAfter": {
+                    "AgentList": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Http",
+                "inputs": {
+                    "uri": "https://@{parameters('FreshserviceHost')}/api/v2/agents?per_page=100&workspace_id=@{parameters('FreshserviceWorkspaceId')}",
+                    "method": "GET",
+                    "authentication": {
+                        "type": "Basic",
+                        "username": "@parameters('FreshserviceApiKey')",
+                        "password": "X"
+                    }
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    },
+                    "secureData": {
+                        "properties": [
+                            "inputs"
+                        ]
+                    }
+                }
+            },
+            "Set_AgentList": {
+                "runAfter": {
+                    "GET_Agents": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "SetVariable",
+                "inputs": {
+                    "name": "AgentList",
+                    "value": "@body('GET_Agents')?['agents']"
+                }
+            },
+            "Until": {
+                "actions": {
+                    "GET_Tickets_with_Time": {
+                        "type": "Http",
+                        "inputs": {
+                            "uri": "https://@{parameters('FreshserviceHost')}/api/v2/time_entries?executed_after=@{formatDateTime(addDays(utcNow(), -7), 'yyyy-MM-ddTHH:mm:ssZ')}&per_page=100&page=@{variables('PageNumber')}",
+                            "method": "GET",
+                            "authentication": {
+                                "type": "Basic",
+                                "username": "@parameters('FreshserviceApiKey')",
+                                "password": "X"
+                            }
+                        },
+                        "runtimeConfiguration": {
+                            "contentTransfer": {
+                                "transferMode": "Chunked"
+                            },
+                            "secureData": {
+                                "properties": [
+                                    "inputs"
+                                ]
+                            }
+                        }
+                    },
+                    "Parse_Tickets_with_Time": {
+                        "runAfter": {
+                            "GET_Tickets_with_Time": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "ParseJson",
+                        "inputs": {
+                            "content": "@body('GET_Tickets_with_Time')",
+                            "schema": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {
+                                            "type": "integer"
+                                        },
+                                        "created_at": {
+                                            "type": "string"
+                                        },
+                                        "updated_at": {
+                                            "type": "string"
+                                        },
+                                        "start_time": {
+                                            "type": "string"
+                                        },
+                                        "timer_running": {
+                                            "type": "boolean"
+                                        },
+                                        "billable": {
+                                            "type": "boolean"
+                                        },
+                                        "time_spent": {
+                                            "type": "string"
+                                        },
+                                        "executed_at": {
+                                            "type": "string"
+                                        },
+                                        "task_id": {},
+                                        "workspace_id": {
+                                            "type": "integer"
+                                        },
+                                        "note": {},
+                                        "agent_id": {
+                                            "type": "integer"
+                                        },
+                                        "agent_name": {
+                                            "type": "string"
+                                        },
+                                        "agent_email": {
+                                            "type": "string"
+                                        },
+                                        "ticket_id": {
+                                            "type": "integer"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "Condition": {
+                        "actions": {
+                            "For_each": {
+                                "foreach": "@body('Parse_Tickets_with_Time')",
+                                "actions": {
+                                    "GET_Ticket_Details": {
+                                        "type": "Http",
+                                        "inputs": {
+                                            "uri": "https://@{parameters('FreshserviceHost')}/api/v2/tickets/@{items('For_each')?['ticket_id']}?include=requester,stats",
+                                            "method": "GET",
+                                            "authentication": {
+                                                "type": "Basic",
+                                                "username": "@parameters('FreshserviceApiKey')",
+                                                "password": "X"
+                                            }
+                                        },
+                                        "runtimeConfiguration": {
+                                            "contentTransfer": {
+                                                "transferMode": "Chunked"
+                                            },
+                                            "secureData": {
+                                                "properties": [
+                                                    "inputs"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "Filter_Responder": {
+                                        "runAfter": {
+                                            "GET_Ticket_Details": [
+                                                "Succeeded"
+                                            ]
+                                        },
+                                        "type": "Query",
+                                        "inputs": {
+                                            "from": "@variables('AgentList')",
+                                            "where": "@equals(item()?['id'], body('GET_Ticket_Details')?['ticket']?['responder_id'])"
+                                        }
+                                    },
+                                    "Compose_Information": {
+                                        "runAfter": {
+                                            "Filter_Responder": [
+                                                "Succeeded"
+                                            ]
+                                        },
+                                        "type": "Compose",
+                                        "inputs": {
+                                            "Ticket ID": "@{items('For_each')?['ticket_id']}",
+                                            "Subject": "@{body('GET_Ticket_Details')?['ticket']?['subject']}",
+                                            "Status": "@{if(equals(body('GET_Ticket_Details')?['ticket']?['status'], 2), 'Open', if(equals(body('GET_Ticket_Details')?['ticket']?['status'], 3), 'Pending', if(equals(body('GET_Ticket_Details')?['ticket']?['status'], 4), 'Resolved', if(equals(body('GET_Ticket_Details')?['ticket']?['status'], 5), 'Closed', 'Unknown'))))}",
+                                            "Priority": "@{if(equals(body('GET_Ticket_Details')?['ticket']?['priority'], 1), 'Low', if(equals(body('GET_Ticket_Details')?['ticket']?['priority'], 2), 'Medium', if(equals(body('GET_Ticket_Details')?['ticket']?['priority'], 3), 'High', if(equals(body('GET_Ticket_Details')?['ticket']?['priority'], 4), 'Urgent', 'Unknown'))))}",
+                                            "Source": "@{if(equals(body('GET_Ticket_Details')?['ticket']?['source'], 1), 'Email', if(equals(body('GET_Ticket_Details')?['ticket']?['source'], 2), 'Portal', if(equals(body('GET_Ticket_Details')?['ticket']?['source'], 3), 'Phone', if(equals(body('GET_Ticket_Details')?['ticket']?['source'], 9), 'Walk-up', if(equals(body('GET_Ticket_Details')?['ticket']?['source'], 14), 'Alerts', if(equals(body('GET_Ticket_Details')?['ticket']?['source'], 15), 'MS Teams', 'Other'))))))}",
+                                            "Item": "@{body('GET_Ticket_Details')?['ticket']?['custom_fields']?[parameters('ItemFieldName')]}",
+                                            "Requester Name": "@{body('GET_Ticket_Details')?['ticket']?['requester']?['name']}",
+                                            "Created Date": "@{convertTimeZone(body('GET_Ticket_Details')?['ticket']?['created_at'], 'UTC', parameters('ReportTimeZone'), 'yyyy-MM-dd hh:mm tt')}",
+                                            "Last Modified Date": "@{convertTimeZone(body('GET_Ticket_Details')?['ticket']?['updated_at'], 'UTC', parameters('ReportTimeZone'), 'yyyy-MM-dd hh:mm tt')}",
+                                            "Resolved Date": "@{if(empty(body('GET_Ticket_Details')?['ticket']?['stats']?['resolved_at']), '', convertTimeZone(body('GET_Ticket_Details')?['ticket']?['stats']?['resolved_at'], 'UTC', parameters('ReportTimeZone'), 'yyyy-MM-dd hh:mm tt'))}",
+                                            "Closed Date": "@{if(empty(body('GET_Ticket_Details')?['ticket']?['stats']?['closed_at']), '', convertTimeZone(body('GET_Ticket_Details')?['ticket']?['stats']?['closed_at'], 'UTC', parameters('ReportTimeZone'), 'yyyy-MM-dd hh:mm tt'))}",
+                                            "Ticket Owner": "@{if(empty(body('Filter_Responder')), if(empty(body('GET_Ticket_Details')?['ticket']?['responder_id']), 'Unassigned', 'Inactive agent'), concat(body('Filter_Responder')?[0]?['first_name'], ' ', body('Filter_Responder')?[0]?['last_name']))}",
+                                            "Agent Name": "@{items('For_each')?['agent_name']}",
+                                            "Time Spent": "@{items('For_each')?['time_spent']}",
+                                            "Time Entry Date": "@{convertTimeZone(items('For_each')?['executed_at'], 'UTC', parameters('ReportTimeZone'), 'yyyy-MM-dd hh:mm tt')}",
+                                            "Note": "@{items('For_each')?['note']}"
+                                        }
+                                    },
+                                    "Append_to_array_variable": {
+                                        "runAfter": {
+                                            "Compose_Information": [
+                                                "Succeeded"
+                                            ]
+                                        },
+                                        "type": "AppendToArrayVariable",
+                                        "inputs": {
+                                            "name": "FinalTicketReport",
+                                            "value": "@outputs('Compose_Information')"
+                                        }
+                                    }
+                                },
+                                "type": "Foreach",
+                                "runtimeConfiguration": {
+                                    "concurrency": {
+                                        "repetitions": 1
+                                    }
+                                }
+                            }
+                        },
+                        "runAfter": {
+                            "Parse_Tickets_with_Time": [
+                                "Succeeded"
+                            ]
+                        },
+                        "else": {
+                            "actions": {
+                                "Set_variable": {
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                        "name": "HasMorePages",
+                                        "value": false
+                                    }
+                                }
+                            }
+                        },
+                        "expression": {
+                            "and": [
+                                {
+                                    "greater": [
+                                        "@length(body('Parse_Tickets_with_Time'))",
+                                        0
+                                    ]
+                                }
+                            ]
+                        },
+                        "type": "If"
+                    },
+                    "Increment_variable": {
+                        "runAfter": {
+                            "Condition": [
+                                "Succeeded"
+                            ]
+                        },
+                        "type": "IncrementVariable",
+                        "inputs": {
+                            "name": "PageNumber",
+                            "value": 1
+                        }
+                    }
+                },
+                "runAfter": {
+                    "Set_AgentList": [
+                        "Succeeded"
+                    ]
+                },
+                "expression": "@equals(variables('HasMorePages'), false)",
+                "limit": {
+                    "count": 60,
+                    "timeout": "PT1H"
+                },
+                "type": "Until"
+            },
+            "Create_CSV_table": {
+                "runAfter": {
+                    "Until": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Table",
+                "inputs": {
+                    "from": "@variables('FinalTicketReport')",
+                    "format": "CSV"
+                }
+            },
+            "Get_file_content": {
+                "runAfter": {
+                    "Create_CSV_table": [
+                        "Succeeded"
+                    ]
+                },
+                "metadata": {
+                    "%252fShared%2bDocuments%252freport-template.xlsx": "/Shared Documents/report-template.xlsx"
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['sharepointonline']['connectionId']"
+                        }
+                    },
+                    "method": "get",
+                    "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SharePointSite')))}/files/@{encodeURIComponent('%252fShared%2bDocuments%252freport-template.xlsx')}/content",
+                    "queries": {
+                        "inferContentType": true
+                    }
+                }
+            },
+            "Create_file": {
+                "runAfter": {
+                    "Get_file_content": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['sharepointonline']['connectionId']"
+                        }
+                    },
+                    "method": "post",
+                    "body": "@body('Get_file_content')",
+                    "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SharePointSite')))}/files",
+                    "queries": {
+                        "folderPath": "/Shared Documents",
+                        "name": "TimeReport-@{formatDateTime(convertTimeZone(utcNow(), 'UTC', parameters('ReportTimeZone')), 'yyyy-MM-dd')}.xlsx",
+                        "queryParametersSingleEncoded": true
+                    }
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    }
+                }
+            },
+            "Get_file_properties": {
+                "runAfter": {
+                    "Create_file": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['sharepointonline']['connectionId']"
+                        }
+                    },
+                    "method": "get",
+                    "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SharePointSite')))}/tables/@{encodeURIComponent(encodeURIComponent('<DOCUMENT-LIBRARY-ID>'))}/items/@{encodeURIComponent(body('Create_file')?['ItemId'])}/getfileitem"
+                }
+            },
+            "Delay": {
+                "runAfter": {
+                    "Get_file_properties": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Wait",
+                "inputs": {
+                    "interval": {
+                        "count": 30,
+                        "unit": "Second"
+                    }
+                }
+            },
+            "Run_script_from_SharePoint_library": {
+                "runAfter": {
+                    "Delay": [
+                        "Succeeded"
+                    ]
+                },
+                "metadata": {
+                    "<SCRIPT-FILE-ID>": "/Freshservice Table.osts"
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['excelonlinebusiness']['connectionId']"
+                        }
+                    },
+                    "method": "post",
+                    "body": {
+                        "csvData": "@body('Create_CSV_table')",
+                        "reportEndDate": "@{formatDateTime(convertTimeZone(utcNow(), 'UTC', parameters('ReportTimeZone')), 'yyyy-MM-dd')}"
+                    },
+                    "path": "/v2/officescripting/api/unattended/run/@{encodeURIComponent('<DRIVE-ID>')}/@{encodeURIComponent(encodeURIComponent(outputs('Get_file_properties')?['body/{DriveItemId}']))}/@{encodeURIComponent('<DRIVE-ID>')}/@{encodeURIComponent(encodeURIComponent('<SCRIPT-FILE-ID>'))}",
+                    "queries": {
+                        "source": "@parameters('SharePointSite')",
+                        "scriptSource": "sites/<tenant>.sharepoint.com,<SITE-COLLECTION-ID>,<WEB-ID>"
+                    },
+                    "retryPolicy": {
+                        "type": "fixed",
+                        "count": 5,
+                        "interval": "PT1M"
+                    }
+                }
+            },
+            "Get_file_content_1": {
+                "runAfter": {
+                    "Run_script_from_SharePoint_library": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['sharepointonline']['connectionId']"
+                        }
+                    },
+                    "method": "get",
+                    "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('SharePointSite')))}/files/@{encodeURIComponent(body('Create_file')?['Id'])}/content",
+                    "queries": {
+                        "inferContentType": true
+                    }
+                }
+            },
+            "Send_Mail": {
+                "runAfter": {
+                    "Get_file_content_1": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Http",
+                "inputs": {
+                    "uri": "https://graph.microsoft.com/v1.0/users/@{parameters('SenderMailbox')}/sendMail",
+                    "method": "POST",
+                    "headers": {
+                        "Content-Type": "application/json"
+                    },
+                    "body": {
+                        "message": {
+                            "subject": "Freshservice Time Tracking Report - week ending @{formatDateTime(convertTimeZone(utcNow(), 'UTC', parameters('ReportTimeZone')), 'yyyy-MM-dd')}",
+                            "body": {
+                                "contentType": "HTML",
+                                "content": "Please find the Freshservice timesheet report for the last 7 days attached."
+                            },
+                            "toRecipients": "@parameters('ReportRecipients')",
+                            "attachments": [
+                                {
+                                    "@@odata.type": "#microsoft.graph.fileAttachment",
+                                    "name": "FreshserviceTimesheetReport-@{formatDateTime(convertTimeZone(utcNow(), 'UTC', parameters('ReportTimeZone')), 'yyyy-MM-dd')}.xlsx",
+                                    "contentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "contentBytes": "@{body('Get_file_content_1')?['$content']}"
+                                }
+                            ]
+                        },
+                        "saveToSentItems": false
+                    },
+                    "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "identity": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<MANAGED-IDENTITY-NAME>",
+                        "audience": "https://graph.microsoft.com"
+                    }
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    }
+                }
+            }
+        },
+        "outputs": {},
+        "parameters": {
+            "$connections": {
+                "type": "Object",
+                "defaultValue": {}
+            },
+            "FreshserviceHost": {
+                "type": "String",
+                "defaultValue": "<yourcompany>.freshservice.com"
+            },
+            "FreshserviceApiKey": {
+                "type": "SecureString",
+                "defaultValue": ""
+            },
+            "FreshserviceWorkspaceId": {
+                "type": "String",
+                "defaultValue": "<WORKSPACE-ID>"
+            },
+            "ItemFieldName": {
+                "type": "String",
+                "defaultValue": "<your_custom_field>"
+            },
+            "ReportTimeZone": {
+                "type": "String",
+                "defaultValue": "Pacific Standard Time"
+            },
+            "SharePointSite": {
+                "type": "String",
+                "defaultValue": "https://<tenant>.sharepoint.com/sites/<SITE>"
+            },
+            "SenderMailbox": {
+                "type": "String",
+                "defaultValue": "no-reply@contoso.com"
+            },
+            "ReportRecipients": {
+                "type": "Array",
+                "defaultValue": [
+                    {
+                        "emailAddress": {
+                            "address": "manager1@contoso.com"
+                        }
+                    },
+                    {
+                        "emailAddress": {
+                            "address": "manager2@contoso.com"
+                        }
+                    }
+                ]
+            }
+        }
+    },
+    "parameters": {
+        "$connections": {
+            "type": "Object",
+            "value": {
+                "sharepointonline": {
+                    "id": "/subscriptions/<SUBSCRIPTION-ID>/providers/Microsoft.Web/locations/<REGION>/managedApis/sharepointonline",
+                    "connectionId": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.Web/connections/sharepointonline",
+                    "connectionName": "sharepointonline",
+                    "connectionProperties": {}
+                },
+                "excelonlinebusiness": {
+                    "id": "/subscriptions/<SUBSCRIPTION-ID>/providers/Microsoft.Web/locations/<REGION>/managedApis/excelonlinebusiness",
+                    "connectionId": "/subscriptions/<SUBSCRIPTION-ID>/resourceGroups/<RESOURCE-GROUP>/providers/Microsoft.Web/connections/excelonlinebusiness",
+                    "connectionName": "excelonlinebusiness",
+                    "connectionProperties": {}
+                }
+            }
+        }
+    }
+}
